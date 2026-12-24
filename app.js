@@ -62,6 +62,9 @@ function levelOf(s, part) {
 const relevel = () => { if (voice) voice.gain.gain.setTargetAtTime(levelOf(voice.sound, voice.part), ctx.currentTime, 0.02) }
 const position = (t = ctx && ctx.currentTime) => voice ? (Math.max(0, t - voice.at) + voice.offset) % voice.length : resumeAt
 
+// Where the selected part should carry on from. A newly picked part starts at its beginning.
+const place = () => voice && voice.part !== state.part ? 0 : position()
+
 function release(v, t = ctx.currentTime) {
   v.out.gain.setValueAtTime(1, t) // its own gain, so it cannot disturb a fade-in that is still running
   v.out.gain.linearRampToValueAtTime(0, t + FADE)
@@ -111,7 +114,8 @@ function preload() {
   for (const s of [a, b, ...pedal.presets.map(p => ({ ...a, on: true, preset: p.id }))]) load(clipURL(s)).catch(() => {})
 }
 
-async function start() {
+// Call straight from a click: phones only allow sound that a tap started.
+function wake() {
   if (!ctx) {
     if (navigator.audioSession) navigator.audioSession.type = 'playback' // plays with the iPhone mute switch on
     ctx = new AudioContext()
@@ -119,14 +123,18 @@ async function start() {
     master.gain.value = volume()
     master.connect(ctx.destination)
   }
+  return ctx.resume()
+}
+
+async function start() {
   playing = true
   $('play').textContent = 'Stop'
-  await ctx.resume()
+  await wake()
   if (playing && !voice) sync(resumeAt)
 }
 
 function stop() {
-  resumeAt = voice && voice.part !== state.part ? 0 : position() // a newly picked part starts at its beginning
+  resumeAt = place()
   if (voice) release(voice)
   voice = null
   playing = false
@@ -288,9 +296,10 @@ function unpin() {
 async function newRound() {
   const old = blind || { right: 0, rounds: 0 }
   const wasPlaying = playing
+  wake()
   // Fall silent first. Fading straight from a known sound into Sound 1 would give the answer away.
   ticket++
-  resumeAt = position()
+  resumeAt = place()
   if (voice) release(voice)
   voice = null
   const round = blind = { ...old, first: Math.random() < 0.5 ? 'a' : 'b', now: 1, done: false, ready: false }
@@ -428,7 +437,7 @@ const pointer = e => { const r = wave.getBoundingClientRect(); seek((e.clientX -
 wave.onpointerdown = pointer
 wave.onkeydown = e => {
   const step = { ArrowLeft: -0.05, ArrowRight: 0.05 }[e.key]
-  if (step && pedal) { e.preventDefault(); seek((position() / find(pedal.parts, state.part).seconds + step + 1) % 1) }
+  if (step && pedal) { e.preventDefault(); seek((place() / find(pedal.parts, state.part).seconds + step + 1) % 1) }
 }
 document.addEventListener('keydown', e => {
   if (e.key === ' ' && e.target === document.body) { e.preventDefault(); $('play').click() }

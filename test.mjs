@@ -257,16 +257,18 @@ assert.match(await text(page, 'verdict'), /^(Right|No): Sound [12] is A\. Score 
 // While music plays, every round starts out of silence at the same place, whichever sound comes first
 for (const [chance, sound] of [[0.1, 'big-room-lead'], [0.9, 'edge-crunch'], [0.1, 'big-room-lead']]) {
   await page.evaluate(x => { Math.random = () => x }, chance)
-  const before = await count(page)
+  const before = await count(page), from = await page.evaluate(() => position())
   await page.click('#next')
   await page.waitForFunction(() => !document.querySelector('#say-1').disabled)
   await settle(page)
   assert.equal(await count(page), before + 1)
   const round = await page.evaluate(() => {
     const { out, rate, first } = recording(), at = started.at(-1).at
-    return { sound: voice.sound.preset, before: Math.max(...out.subarray(Math.round((at - 0.015 - first) * rate), Math.round((at - 0.001 - first) * rate)).map(Math.abs)) }
+    return { sound: voice.sound.preset, kept: voice.offset, length: voice.length, before: Math.max(...out.subarray(Math.round((at - 0.015 - first) * rate), Math.round((at - 0.001 - first) * rate)).map(Math.abs)) }
   })
   assert.equal(round.sound, sound)
+  const moved = (round.kept - from + round.length) % round.length
+  assert(moved < 0.5, `the round moved ${moved.toFixed(2)} s from where the music was`)
   assert(round.before < 1e-4, `Sound 1 fades in from another sound (${round.before})`)
   await page.click('#say-2')
 }
@@ -311,6 +313,17 @@ await page.click('#play')
 await settle(page)
 assert.equal(await page.evaluate(() => started.at(-1).offset - loopOf(started.at(-1).buffer, 'cream').start), 0, 'the new part did not start at its beginning')
 await page.unrouteAll({ behavior: 'wait' })
+// The same when a blind test starts before the new part has loaded
+await page.route('**/*.mp3*', async r => { await new Promise(x => setTimeout(x, 500)); await r.continue() })
+await page.selectOption('#part', 'slow-solo')
+await page.click('#blind')
+await page.waitForFunction(() => !document.querySelector('#say-1').disabled)
+await settle(page)
+assert.deepEqual(await page.evaluate(() => [voice.part, voice.offset]), ['slow-solo', 0])
+await page.click('#end')
+await page.unrouteAll({ behavior: 'wait' })
+await page.selectOption('#part', 'cream')
+await settle(page)
 // Changing the volume setting while a new part loads leaves the old sound at its own level
 await page.route('**/*.mp3*', async r => { await new Promise(x => setTimeout(x, 1500)); await r.continue() })
 await page.click('#matched')

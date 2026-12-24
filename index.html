@@ -10,11 +10,11 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
+<header inert>
   <select id="pedal" aria-label="Pedal"></select>
   <button id="share" type="button">Share link</button>
 </header>
-<main>
+<main inert>
   <div class="face" id="face"></div>
   <div>
     <fieldset id="controls">
@@ -39,7 +39,7 @@
     </div>
   </div>
 </main>
-<section class="play" aria-label="Player">
+<section class="play" aria-label="Player" inert>
   <button id="play" type="button">Play</button>
   <svg id="wave" viewBox="0 0 548 40" preserveAspectRatio="none" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></svg>
   <button id="matched" type="button">Volume matched</button>

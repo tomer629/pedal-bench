@@ -1,7 +1,7 @@
 'use strict'
 const $ = id => document.getElementById(id)
 const FADE = 0.015            // seconds of crossfade when switching sounds
-const AHEAD = 0.02            // schedule switches slightly ahead so they land on the exact sample
+const AHEAD = 0.05            // schedule switches slightly ahead so they land on the exact sample
 const MP3_DELAY = 1105 / 48000 // start-up samples some browsers leave in a decoded MP3
 const BARS = 110
 
@@ -63,10 +63,8 @@ const relevel = () => { if (voice) voice.gain.gain.setTargetAtTime(levelOf(curre
 const position = (t = ctx && ctx.currentTime) => voice ? (Math.max(0, t - voice.at) + voice.offset) % voice.length : resumeAt
 
 function release(v, t = ctx.currentTime) {
-  const level = v.gain.gain.value
-  v.gain.gain.cancelScheduledValues(t)
-  v.gain.gain.setValueAtTime(level, t)
-  v.gain.gain.linearRampToValueAtTime(0, t + FADE)
+  v.out.gain.setValueAtTime(1, t) // its own gain, so it cannot disturb a fade-in that is still running
+  v.out.gain.linearRampToValueAtTime(0, t + FADE)
   v.source.stop(t + FADE + 0.01)
 }
 
@@ -74,17 +72,18 @@ function begin(buffer, s, from) {
   const { start, length } = loopOf(buffer, state.part)
   const at = ctx.currentTime + AHEAD
   const offset = (from ?? position(at)) % length
-  const source = ctx.createBufferSource(), gain = ctx.createGain()
+  const source = ctx.createBufferSource(), gain = ctx.createGain(), out = ctx.createGain()
   source.buffer = buffer
   source.loop = true
   source.loopStart = start
   source.loopEnd = start + length
-  source.connect(gain).connect(master)
+  source.connect(gain).connect(out).connect(master)
+  gain.gain.value = 0 // silent until the fade starts: rounding can let the source begin one sample early
   gain.gain.setValueAtTime(0, at)
   gain.gain.linearRampToValueAtTime(levelOf(s), at + FADE)
   if (voice) release(voice, at)
   source.start(at, start + offset)
-  voice = { source, gain, at, offset, length, part: state.part, url: clipURL(s) }
+  voice = { source, gain, out, at, offset, length, part: state.part, url: clipURL(s) }
 }
 
 // Make what is heard and drawn match the state.
@@ -127,7 +126,7 @@ async function start() {
 }
 
 function stop() {
-  resumeAt = position()
+  resumeAt = voice && voice.part !== state.part ? 0 : position() // a newly picked part starts at its beginning
   if (voice) release(voice)
   voice = null
   playing = false
@@ -288,6 +287,7 @@ function unpin() {
 // ---- blind test ----
 async function newRound() {
   const old = blind || { right: 0, rounds: 0 }
+  const wasPlaying = playing
   const round = blind = { ...old, first: Math.random() < 0.5 ? 'a' : 'b', now: 1, done: false, ready: false }
   $('verdict').textContent = 'Loading both sounds...'
   render()
@@ -305,7 +305,8 @@ async function newRound() {
   round.ready = true
   $('verdict').textContent = ''
   render()
-  playing ? sync() : start()
+  if (playing) sync()
+  else if (!wasPlaying) start() // unless Stop was pressed while loading
 }
 function hear(n) { blind.now = n; render(); playing ? sync() : start() }
 function answer(n) {
@@ -406,13 +407,15 @@ $('say-1').onclick = () => answer(1)
 $('say-2').onclick = () => answer(2)
 $('next').onclick = newRound
 $('end').onclick = endTest
-$('play').onclick = () => playing ? stop() : start()
+const ready = () => pedal && (!blind || blind.ready)
+$('play').onclick = () => { if (playing) stop(); else if (ready()) start() }
 $('matched').onclick = () => { state.matched = !state.matched; render(); relevel() }
 $('volume').value = 0.9
 $('volume').oninput = () => { if (master) master.gain.setTargetAtTime(volume(), ctx.currentTime, 0.02) }
 
 const wave = $('wave')
 function seek(fraction) {
+  if (!ready()) return
   const at = Math.min(0.999, Math.max(0, fraction)) * find(pedal.parts, state.part).seconds
   if (playing) sync(at); else resumeAt = at
 }
@@ -420,7 +423,7 @@ const pointer = e => { const r = wave.getBoundingClientRect(); seek((e.clientX -
 wave.onpointerdown = pointer
 wave.onkeydown = e => {
   const step = { ArrowLeft: -0.05, ArrowRight: 0.05 }[e.key]
-  if (step) { e.preventDefault(); seek((position() / find(pedal.parts, state.part).seconds + step + 1) % 1) }
+  if (step && pedal) { e.preventDefault(); seek((position() / find(pedal.parts, state.part).seconds + step + 1) % 1) }
 }
 document.addEventListener('keydown', e => {
   if (e.key === ' ' && e.target === document.body) { e.preventDefault(); $('play').click() }
@@ -447,6 +450,7 @@ async function main() {
       }
     }
     await open(id, q)
+    for (const x of document.querySelectorAll('[inert]')) x.inert = false
   } catch (e) { say('The page could not load its pedal list. Reload to try again.'); console.error(e) }
 }
 draw(null)

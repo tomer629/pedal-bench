@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<title>Pedal test bench</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='6' y='1' width='20' height='30' rx='3' fill='%238d2f24'/%3E%3Ccircle cx='16' cy='11' r='6' fill='%23f6e7cf'/%3E%3Cpath d='M16 11V6' stroke='%238d2f24' stroke-width='2'/%3E%3Ccircle cx='16' cy='24' r='3.5' fill='%23bbb'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header inert>
+  <select id="pedal" aria-label="Pedal"></select>
+  <button id="share" type="button">Share link</button>
+</header>
+<main inert>
+  <div class="face" id="face"></div>
+  <div>
+    <fieldset id="controls">
+      <div class="group"><h2 id="h-preset">Preset</h2><div class="row" id="presets" role="group" aria-labelledby="h-preset"></div><p class="note" id="about"></p></div>
+      <div class="group two">
+        <div><label for="part">Guitar part</label><select id="part"></select></div>
+        <div><label for="amp">Amp</label><select id="amp"></select></div>
+      </div>
+      <div class="group"><h2 id="h-build">Real parts vary</h2><div class="row" id="builds" role="group" aria-labelledby="h-build"></div><p class="note" id="builds-about" hidden></p></div>
+    </fieldset>
+    <div class="group" id="compare">
+      <h2 id="h-compare">Compare</h2>
+      <div class="row" role="group" aria-labelledby="h-compare"><button id="side-a" type="button"></button><button id="side-b" type="button"></button><button id="blind" type="button">Blind test</button></div>
+      <p class="note"><button class="link" id="pin" type="button"></button></p>
+    </div>
+    <div class="group" id="test" hidden>
+      <h2>Blind test</h2>
+      <p id="question"></p>
+      <div class="row" role="group" aria-label="Listen"><button id="hear-1" type="button">Sound 1</button><button id="hear-2" type="button">Sound 2</button></div>
+      <div class="row" role="group" aria-label="Your answer"><button id="say-1" type="button">1 is A</button><button id="say-2" type="button">2 is A</button><button id="next" type="button" hidden>Next round</button><button id="end" type="button">End test</button></div>
+      <p id="verdict" role="status"></p>
+    </div>
+  </div>
+</main>
+<section class="play" aria-label="Player" inert>
+  <button id="play" type="button">Play</button>
+  <svg id="wave" viewBox="0 0 548 40" preserveAspectRatio="none" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></svg>
+  <button id="matched" type="button">Volume matched</button>
+  <label class="vol">Volume<input id="volume" type="range" min="0" max="1" step="0.01"></label>
+</section>
+<p id="status" role="status"></p>
+<details>
+  <summary>How close is this to the real thing?</summary>
+  <ul id="limits"></ul>
+  <h2>Credits</h2>
+  <ul id="credits"></ul>
+</details>
+<script src="app.js"></script>
+</body>
+</html>

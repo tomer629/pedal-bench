@@ -22,7 +22,9 @@ const clipURL = s => (s.on ? `pedals/${slug}/${clipKey(s)}.mp3` : `off/${state.p
 function describe(s, beside) {
   const amp = beside && beside.amp !== s.amp ? ` into ${find(pedal.amps, s.amp).name}` : ''
   if (!s.on) return 'pedal off' + amp
-  const build = s.build === pedal.builds[0].id ? '' : `, ${find(pedal.builds, s.build).name.toLowerCase()}`
+  const name = find(pedal.builds, s.build).name
+  // Builds are part spreads of one circuit, or with a builds_title, different circuits that always need naming.
+  const build = pedal.builds_title ? `, ${name}` : s.build === pedal.builds[0].id ? '' : `, ${name.toLowerCase()}`
   return find(pedal.presets, s.preset).name + build + amp
 }
 
@@ -111,7 +113,8 @@ async function sync(from) {
 function preload() {
   if (navigator.connection && navigator.connection.saveData) return
   const { a, b } = sounds()
-  for (const s of [a, b, ...pedal.presets.map(p => ({ ...a, on: true, preset: p.id }))]) load(clipURL(s)).catch(() => {})
+  const circuits = pedal.builds_title ? pedal.builds.map(x => ({ ...a, on: true, build: x.id })) : []
+  for (const s of [a, b, ...circuits, ...pedal.presets.map(p => ({ ...a, on: true, preset: p.id }))]) load(clipURL(s)).catch(() => {})
 }
 
 // Call straight from a click: phones only allow sound that a tap started.
@@ -245,7 +248,7 @@ function render() {
   for (const x of $('presets').children) press(x, x.value === s.preset)
   for (const x of $('builds').children) press(x, x.value === s.build)
   $('about').textContent = preset.about
-  $('builds-about').hidden = s.build === pedal.builds[0].id
+  $('builds-about').hidden = !pedal.builds_title && s.build === pedal.builds[0].id
   $('part').value = state.part
   $('amp').value = s.amp
   $('side-a').textContent = `A: ${describe(a, b)}`
@@ -386,6 +389,7 @@ async function open(id, q) {
   options($('part'), pedal.parts)
   options($('amp'), pedal.amps, 'group')
   $('builds-about').textContent = pedal.builds_about
+  $('h-build').textContent = pedal.builds_title || 'Real parts vary'
   $('limits').replaceChildren(...[
     `The pedal is a detailed circuit simulation at ${pedal.supply_v} V, not a recording of a built pedal. It adds no noise of its own, so any hiss comes from the guitar recording.`,
     'The knobs show each setting. Turning them is not possible yet.',

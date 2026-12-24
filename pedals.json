@@ -2,5 +2,9 @@
  {
   "id": "harmonic-sag-lead",
   "name": "Harmonic Sag Lead"
+ },
+ {
+  "id": "touch-overdrive",
+  "name": "Touch Overdrive"
  }
 ]

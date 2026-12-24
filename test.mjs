@@ -45,16 +45,40 @@ const errors = []
 async function visit(query = '', options = {}) {
   const context = await browser.newContext({ viewport: { width: 1000, height: 860 }, ...options })
   const page = await context.newPage()
+  page.setDefaultTimeout(10000)
   page.on('pageerror', e => errors.push(String(e)))
   page.on('console', m => m.type() === 'error' && errors.push(m.text()))
   // Record every sound that starts, and measure what comes out of the speakers.
   await page.addInitScript(() => {
     window.started = []
     const start = AudioBufferSourceNode.prototype.start
-    AudioBufferSourceNode.prototype.start = function (at, offset) { window.started.push({ at, offset, now: performance.now() }); return start.apply(this, arguments) }
+    AudioBufferSourceNode.prototype.start = function (at, offset) { window.started.push({ at, offset, buffer: this.buffer }); return start.apply(this, arguments) }
     const connect = AudioNode.prototype.connect
+    // Keep every output sample with its time, to look for gaps and clicks.
+    window.tape = []
+    const record = async node => {
+      const code = `registerProcessor('tape', class extends AudioWorkletProcessor { process([[x]]) { if (x) this.port.postMessage([currentTime, x.slice()]); return true } })`
+      await node.context.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })))
+      const recorder = new AudioWorkletNode(node.context, 'tape', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' })
+      recorder.port.onmessage = e => window.tape.push(e.data)
+      connect.call(node, recorder)
+    }
+    // The recording as one array. The browser itself can skip a moment under load: holes lists those.
+    window.recording = () => {
+      const rate = ctx.sampleRate, first = tape[0][0], at = t => Math.round((t - first) * rate), holes = []
+      const out = new Float32Array(at(tape.at(-1)[0]) + 128)
+      tape.forEach(([t, x], i) => { if (i && at(t) - at(tape[i - 1][0]) !== 128) holes.push(t); out.set(x, at(t)) })
+      return { out, rate, first, holes }
+    }
+    // How loud the newest sound comes out next to its own clip, over the last 0.3 s
+    window.gainNow = () => {
+      const { out, rate, first } = recording(), v = started.at(-1), end = tape.at(-1)[0], rms = x => Math.sqrt(x.reduce((s, y) => s + y * y, 0) / x.length)
+      const got = out.subarray(Math.round((end - 0.3 - first) * rate), Math.round((end - first) * rate))
+      const x = v.buffer.getChannelData(0), from = v.offset + end - 0.3 - v.at, r = v.buffer.sampleRate
+      return rms(got) / rms(x.subarray(Math.round(from * r), Math.round((from + 0.3) * r)))
+    }
     AudioNode.prototype.connect = function (to) {
-      if (to instanceof AudioDestinationNode && !window.meter) { window.meter = this.context.createAnalyser(); window.meter.fftSize = 32768; connect.call(this, window.meter) }
+      if (to instanceof AudioDestinationNode && !window.meter) { window.meter = this.context.createAnalyser(); window.meter.fftSize = 32768; connect.call(this, window.meter); record(this) }
       return connect.apply(this, arguments)
     }
   })
@@ -94,15 +118,37 @@ for (const name of ['Syrupy Bloom', 'Edge Crunch', 'Hot parts']) {
   await page.getByRole('button', { name, exact: true }).click()
   await settle(page)
 }
-const s = await page.evaluate(() => window.started)
+const s = await page.evaluate(() => window.started.map(({ at, offset }) => ({ at, offset })))
 assert.equal(s.length, 4)
 for (let i = 1; i < s.length; i++) {
   const drift = Math.abs((s[i].offset - s[i - 1].offset) - (s[i].at - s[i - 1].at))
-  assert(drift < 0.002, `lost its place by ${drift}s`)
+  assert(drift < 0.0001, `lost its place by ${drift}s`)
 }
 assert.match(await text(page, 'face'), /SHO 15DRIVE 25LEVEL 77SAG 0BLOOM 0/)
 assert.equal(await text(page, 'side-a'), 'A: Edge Crunch, hot parts')
 assert(await level(page) > 0.005, 'silent after switching')
+// Around each switch the output never drops out or jumps, compared with the two clips themselves
+const seams = await page.evaluate(() => {
+  const { out, rate, first, holes } = recording()
+  const piece = (x, r, from) => x.subarray(Math.round(from * r), Math.round((from + 0.005) * r))
+  const rms = x => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length)
+  const jump = (x, r) => { let m = 0; for (let i = 1; i < x.length; i++) m = Math.max(m, Math.abs(x[i] - x[i - 1])); return m * r }
+  return started.slice(1).map((now, i) => {
+    const was = started[i], gain = master.gain.value
+    let quietest = 9, biggest = 0, natural = 0
+    for (let d = -0.02; d < 0.05; d += 0.005) {
+      const got = piece(out, rate, now.at + d - first)
+      const parts = [[was, was.offset + now.at - was.at + d], [now, now.offset + d]].map(([v, at]) => piece(v.buffer.getChannelData(0), v.buffer.sampleRate, at))
+      quietest = Math.min(quietest, rms(got) / (gain * Math.min(...parts.map(rms))))
+      biggest = Math.max(biggest, jump(got, rate))
+      natural = Math.max(natural, gain * Math.max(...parts.map(x => jump(x, was.buffer.sampleRate))))
+    }
+    return { dip: quietest, click: biggest / natural, skipped: holes.some(t => Math.abs(t - now.at) < 0.1) }
+  }).filter(x => !x.skipped)
+})
+assert(seams.length > 0, 'the browser skipped audio at every switch')
+console.log(`${engine}: at each switch, quietest 5 ms ${seams.map(x => x.dip.toFixed(2)).join(', ')} of the clips, sharpest step ${seams.map(x => x.click.toFixed(2)).join(', ')}`)
+for (const { dip, click } of seams) assert(dip > 0.4 && click < 1.5, 'gap or click while switching')
 // Seek and stop
 await page.locator('#wave').click({ position: { x: 10, y: 20 } })
 await settle(page)
@@ -130,12 +176,12 @@ assert.equal(await page.getAttribute('#foot', 'aria-checked'), 'true')
 async 'volume matching'() {
 const page = await visit('?preset=edge-crunch&amp=jc120')
 await page.click('#play')
-// Measure both sides over the same stretch of music.
+// Seek away from the loop point first, then measure each side.
 const heard = async side => {
   await page.click('#side-' + side)
   await page.locator('#wave').click({ position: { x: 40, y: 20 } })
   await settle(page)
-  return level(page)
+  return page.evaluate(() => gainNow())
 }
 const balance = async () => 20 * Math.log10(await heard('a') / await heard('b'))
 const matched = await balance()
@@ -143,7 +189,7 @@ await page.click('#matched')
 const natural = await balance()
 const { offset_db } = JSON.parse(readFileSync(join(root, 'pedals/harmonic-sag-lead/pedal.json')))
 const expected = offset_db['mayer-jc120-edge-crunch-typical']
-assert(Math.abs(natural - matched - expected) < 0.7, `matched ${matched.toFixed(1)} dB, natural ${natural.toFixed(1)} dB, expected ${expected} dB apart`)
+assert(Math.abs(matched) < 0.1 && Math.abs(natural - expected) < 0.1, `matched ${matched.toFixed(1)} dB, natural ${natural.toFixed(1)} dB, should be 0 and ${expected} dB`)
 },
 async 'pinned B, blind test and share link'() {
 let page = await visit('?preset=edge-crunch&build=hot&amp=jc120&part=honky')
@@ -151,11 +197,20 @@ await page.click('#pin')
 await page.getByRole('button', { name: 'Big Room Lead', exact: true }).click()
 assert.equal(await text(page, 'side-b'), 'B: Edge Crunch, hot parts')
 assert.equal(await text(page, 'side-a'), 'A: Big Room Lead, hot parts')
+await page.click('#matched')
 const link = await page.evaluate(() => location.search)
 
-// Blind test gives nothing away, then scores
+// Blind test waits for both clips, gives nothing away, then scores
+await page.evaluate(() => buffers.clear())
+let release
+const held = new Promise(r => { release = r })
+await page.route('**/*.mp3*', async r => { await held; await r.continue() })
 await page.click('#blind')
 await page.waitForSelector('#test:not([hidden])')
+for (const id of ['hear-1', 'hear-2', 'say-1', 'say-2']) assert(await page.locator('#' + id).isDisabled(), id + ' ready before the clips')
+release()
+await page.waitForFunction(() => !document.querySelector('#say-1').disabled)
+await page.unroute('**/*.mp3*')
 await settle(page)
 assert(await page.locator('#presets button').first().isDisabled())
 for (const n of [2, 1, 2]) {
@@ -177,6 +232,7 @@ await page.waitForFunction(() => [...document.querySelectorAll('#wave rect')].so
 page = await visit(link, { viewport: { width: 390, height: 844 }, colorScheme: 'dark', deviceScaleFactor: 2 })
 assert.equal(await text(page, 'side-a'), 'A: Big Room Lead, hot parts')
 assert.equal(await text(page, 'side-b'), 'B: Edge Crunch, hot parts')
+assert.equal(await pressed(page, 'Volume matched'), 'false')
 assert.equal(await page.inputValue('#part'), 'honky')
 assert.equal(await page.inputValue('#amp'), 'jc120')
 assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'scrolls sideways')
@@ -193,10 +249,18 @@ assert.equal(await text(page, 'side-b'), 'B: pedal off')
 await page.route('**/*.mp3*', r => r.abort())
 await page.selectOption('#part', 'slide')
 await page.waitForFunction(() => /did not load/.test(document.querySelector('#status').textContent))
+await page.click('#blind')
+await page.waitForFunction(() => /needs both clips/.test(document.querySelector('#status').textContent))
+assert(await page.locator('#test').isHidden())
 await page.unroute('**/*.mp3*')
 await page.click('#play')
 await settle(page)
 assert(await level(page) > 0.005, 'no recovery after a failed download')
+// When two pedals are picked quickly, the last one wins
+let calls = 0
+await page.route('**/pedal.json', async r => { if (++calls === 1) await new Promise(x => setTimeout(x, 600)); await r.continue() })
+await page.evaluate(() => { const go = p => open('harmonic-sag-lead', new URLSearchParams({ preset: p })); return Promise.all([go('texas-push'), go('edge-crunch')]) })
+assert.equal(await pressed(page, 'Edge Crunch'), 'true')
 }
 }
 

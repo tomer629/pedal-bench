@@ -1,6 +1,7 @@
 'use strict'
 const $ = id => document.getElementById(id)
 const FADE = 0.015            // seconds of crossfade when switching sounds
+const AHEAD = 0.02            // schedule switches slightly ahead so they land on the exact sample
 const MP3_DELAY = 1105 / 48000 // start-up samples some browsers leave in a decoded MP3
 const BARS = 110
 
@@ -59,29 +60,29 @@ function levelOf(s) {
 }
 
 const relevel = () => { if (voice) voice.gain.gain.setTargetAtTime(levelOf(current()), ctx.currentTime, 0.02) }
-const position = () => voice ? (Math.max(0, ctx.currentTime - voice.at) + voice.offset) % voice.length : resumeAt
+const position = (t = ctx && ctx.currentTime) => voice ? (Math.max(0, t - voice.at) + voice.offset) % voice.length : resumeAt
 
-function release(v) {
-  const t = ctx.currentTime
+function release(v, t = ctx.currentTime) {
+  const level = v.gain.gain.value
   v.gain.gain.cancelScheduledValues(t)
-  v.gain.gain.setValueAtTime(v.gain.gain.value, t)
+  v.gain.gain.setValueAtTime(level, t)
   v.gain.gain.linearRampToValueAtTime(0, t + FADE)
   v.source.stop(t + FADE + 0.01)
 }
 
 function begin(buffer, s, from) {
   const { start, length } = loopOf(buffer, state.part)
-  const offset = from % length
+  const at = ctx.currentTime + AHEAD
+  const offset = (from ?? position(at)) % length
   const source = ctx.createBufferSource(), gain = ctx.createGain()
   source.buffer = buffer
   source.loop = true
   source.loopStart = start
   source.loopEnd = start + length
   source.connect(gain).connect(master)
-  const at = ctx.currentTime
   gain.gain.setValueAtTime(0, at)
   gain.gain.linearRampToValueAtTime(levelOf(s), at + FADE)
-  if (voice) release(voice)
+  if (voice) release(voice, at)
   source.start(at, start + offset)
   voice = { source, gain, at, offset, length, part: state.part, url: clipURL(s) }
 }
@@ -96,7 +97,7 @@ async function sync(from) {
     say('')
     draw(blind ? null : buffer, part)
     if (playing && voice && voice.url === url && from === undefined) relevel()
-    else if (playing) begin(buffer, s, from ?? (voice && voice.part !== part ? 0 : position()))
+    else if (playing) begin(buffer, s, from ?? (voice && voice.part !== part ? 0 : undefined))
     preload()
   } catch (e) {
     if (mine !== ticket) return
@@ -256,12 +257,14 @@ function render() {
     $('question').textContent = `A is ${describe(a, b)}. B is ${describe(b, a)}. The order is shuffled. Which sound is A?`
     press($('hear-1'), blind.now === 1)
     press($('hear-2'), blind.now === 2)
-    $('say-1').disabled = $('say-2').disabled = blind.done
+    $('hear-1').disabled = $('hear-2').disabled = !blind.ready
+    $('say-1').disabled = $('say-2').disabled = !blind.ready || blind.done
     $('next').hidden = !blind.done
   }
   const q = new URLSearchParams({ pedal: slug, preset: a.preset, part: state.part, amp: a.amp, build: a.build })
   if (!a.on) q.set('off', 1)
   if (state.side === 'b') q.set('side', 'b')
+  if (!state.matched) q.set('level', 'natural')
   if (state.b) q.set('b', [b.preset, b.build, b.amp, b.on ? 1 : 0].join('.'))
   history.replaceState(null, '', '?' + q)
 }
@@ -285,13 +288,24 @@ function unpin() {
 // ---- blind test ----
 async function newRound() {
   const old = blind || { right: 0, rounds: 0 }
-  blind = { ...old, first: Math.random() < 0.5 ? 'a' : 'b', now: 1, done: false }
-  $('verdict').textContent = ''
+  const round = blind = { ...old, first: Math.random() < 0.5 ? 'a' : 'b', now: 1, done: false, ready: false }
+  $('verdict').textContent = 'Loading both sounds...'
   render()
   draw(null)
   const { a, b } = sounds()
-  await Promise.all([load(clipURL(a)), load(clipURL(b))]).catch(() => {}) // so load time gives nothing away
-  if (blind) playing ? sync() : start()
+  try { await Promise.all([load(clipURL(a)), load(clipURL(b))]) } // so load time gives nothing away
+  catch {
+    if (blind !== round) return
+    blind = null
+    render()
+    await sync() // redraws the waveform, and may leave a message of its own
+    return say('The blind test needs both clips and one did not load. Check your connection and try again.')
+  }
+  if (blind !== round) return
+  round.ready = true
+  $('verdict').textContent = ''
+  render()
+  playing ? sync() : start()
 }
 function hear(n) { blind.now = n; render(); playing ? sync() : start() }
 function answer(n) {
@@ -302,7 +316,11 @@ function answer(n) {
   $('verdict').textContent = `${right ? 'Right' : 'No'}: Sound ${blind.first === 'a' ? 1 : 2} is A. Score ${blind.right} of ${blind.rounds}. Guessing gets about half.`
   render()
 }
-function endTest() { state.side = currentSide(); blind = null; update() }
+function endTest() {
+  if (blind.ready) state.side = currentSide()
+  blind = null
+  update()
+}
 
 // ---- setup ----
 function options(select, list, group) {
@@ -330,13 +348,19 @@ function readLink(q) {
   state.b = find(pedal.presets, preset) && find(pedal.builds, build) && find(pedal.amps, amp) ? { preset, build, amp, on: on !== '0' } : null
   state.side = q.get('side') === 'b' ? 'b' : 'a'
   if (!state.b && !state.a.on) unpin()
+  state.matched = q.get('level') !== 'natural'
 }
 
+let opening = 0
 async function open(id, q) {
+  const mine = ++opening
   const r = await fetch(`pedals/${id}/pedal.json`, { cache: 'no-cache' })
   if (!r.ok) throw new Error(r.status)
+  const next = await r.json()
+  if (mine !== opening) return
+  blind = null
   if (playing) stop()
-  pedal = await r.json()
+  pedal = next
   slug = id
   resumeAt = 0
   document.title = `${pedal.name}: pedal test bench`
@@ -414,8 +438,13 @@ async function main() {
     const id = (find(list, q.get('pedal')) || list[0]).id
     $('pedal').value = id
     $('pedal').onchange = async e => {
-      try { await open(e.target.value, new URLSearchParams()) }
-      catch { $('pedal').value = slug; say('That pedal did not load. Check your connection and pick it again.') }
+      const id = e.target.value
+      try { await open(id, new URLSearchParams()) }
+      catch {
+        if ($('pedal').value !== id) return // another pedal was picked meanwhile
+        $('pedal').value = slug
+        say('That pedal did not load. Check your connection and pick it again.')
+      }
     }
     await open(id, q)
   } catch (e) { say('The page could not load its pedal list. Reload to try again.'); console.error(e) }

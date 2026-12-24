@@ -342,6 +342,29 @@ await page.route('**/pedal.json', async r => { if (++calls === 1) await new Prom
 await page.evaluate(() => { const go = p => open('harmonic-sag-lead', new URLSearchParams({ preset: p })); return Promise.all([go('texas-push'), go('edge-crunch')]) })
 assert.equal(await pressed(page, 'Edge Crunch'), 'true')
 },
+async 'circuits side by side'() {
+const page = await visit('?pedal=touch-overdrive')
+assert.equal(await text(page, 'h-build'), 'Circuit')
+assert.equal(await text(page, 'side-a'), 'A: Big Chords, Ladder')
+assert(await page.locator('#builds-about').isVisible())
+await shot(page, 'circuits')
+await page.click('#play')
+await settle(page)
+await page.click('#pin')
+await page.getByRole('button', { name: 'Tube Screamer', exact: true }).click()
+await settle(page)
+assert.equal(await text(page, 'side-a'), 'A: Big Chords, Tube Screamer')
+assert.equal(await text(page, 'side-b'), 'B: Big Chords, Ladder')
+assert(await level(page) > 0.005, 'silent')
+await page.getByRole('button', { name: 'State-variable', exact: true }).click()
+await settle(page)
+await smooth(page, 'circuit', 0.005, 0.5)
+// Going back to a pedal whose builds are part spreads
+await page.selectOption('#pedal', 'harmonic-sag-lead')
+await page.waitForFunction(() => slug === 'harmonic-sag-lead')
+assert.equal(await text(page, 'h-build'), 'Real parts vary')
+assert.equal(await text(page, 'side-a'), 'A: Tight Liquid Lead')
+},
 async 'slow first load'() {
 const page = await visit('', {}, async page => {
   await page.route('**/pedal.json', async r => { await new Promise(x => setTimeout(x, 700)); await r.continue() })

@@ -96,10 +96,10 @@ const shot = async (page, name) => { if (process.env.SHOTS) { mkdirSync(join(roo
 const settle = page => page.waitForTimeout(900)
 
 // Around every switch so far, the output never drops out or jumps, compared with the two clips themselves
-const smooth = async (page, what) => {
-const seams = await page.evaluate(() => {
+// Different amps are out of step with each other, so their crossfade may dip briefly. Same-amp switches may not.
+const smooth = async (page, what, span, floor) => {
+const seams = await page.evaluate(SPAN => {
   const { out, rate, first, holes } = recording()
-  const SPAN = 0.01
   const rms = x => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length)
   const jump = (x, r) => { let m = 0; for (let i = 1; i < x.length; i++) m = Math.max(m, Math.abs(x[i] - x[i - 1])); return m * r }
   const heard = t => out.subarray(Math.round((t - first) * rate), Math.round((t - first + SPAN) * rate))
@@ -122,10 +122,10 @@ const seams = await page.evaluate(() => {
     }
     return { dip: quietest, click: biggest / natural, skipped: holes.some(t => Math.abs(t - now.at) < 0.1) }
   }).filter(x => !x.skipped)
-})
+}, span)
 assert(seams.length > 0, 'the browser skipped audio at every switch')
-console.log(`${engine}: ${what} switches, quietest 10 ms ${seams.map(x => x.dip.toFixed(2)).join(', ')} of the clips, sharpest step ${seams.map(x => x.click.toFixed(2)).join(', ')}`)
-for (const { dip, click } of seams) assert(dip > 0.25 && click < 1.5, `gap or click: ${what}`)
+console.log(`${engine}: ${what} switches, quietest ${span * 1000} ms ${seams.map(x => x.dip.toFixed(2)).join(', ')} of the clips, sharpest step ${seams.map(x => x.click.toFixed(2)).join(', ')}`)
+for (const { dip, click } of seams) assert(dip > floor && click < 1.5, `gap or click: ${what}`)
 }
 
 // Each scenario has its own page, so they run side by side.
@@ -162,7 +162,7 @@ for (let i = 1; i < s.length; i++) {
 assert.match(await text(page, 'face'), /SHO 15DRIVE 25LEVEL 77SAG 0BLOOM 0/)
 assert.equal(await text(page, 'side-a'), 'A: Edge Crunch, hot parts')
 assert(await level(page) > 0.005, 'silent after switching')
-await smooth(page, 'preset and build')
+await smooth(page, 'preset and build', 0.005, 0.7)
 // Seek and stop
 await page.locator('#wave').click({ position: { x: 10, y: 20 } })
 await settle(page)
@@ -198,7 +198,7 @@ await settle(page)
 // Someone running through the list as fast as the page allows
 await page.evaluate(async () => { for (const b of [...document.querySelectorAll('#presets button')]) { b.click(); await new Promise(r => setTimeout(r, 5)) } })
 await settle(page)
-await smooth(page, 'footswitch, amp, A/B and rapid')
+await smooth(page, 'footswitch, amp, A/B and rapid', 0.01, 0.25)
 
 },
 async 'volume matching'() {
@@ -242,7 +242,7 @@ await page.waitForTimeout(200)
 assert.equal(await count(page), 0, 'the blind test can be started before it is ready')
 release()
 await page.waitForFunction(() => !document.querySelector('#say-1').disabled)
-await page.unroute('**/*.mp3*')
+await page.unrouteAll({ behavior: 'wait' })
 await settle(page)
 assert(await page.locator('#presets button').first().isDisabled())
 for (const n of [2, 1, 2]) {
@@ -254,8 +254,22 @@ for (const n of [2, 1, 2]) {
 await shot(page, 'blind')
 await page.click('#say-1')
 assert.match(await text(page, 'verdict'), /^(Right|No): Sound [12] is A\. Score [01] of 1\./)
-await page.click('#next')
-await page.waitForFunction(() => !document.querySelector('#say-1').disabled)
+// While music plays, every round starts out of silence at the same place, whichever sound comes first
+for (const [chance, sound] of [[0.1, 'big-room-lead'], [0.9, 'edge-crunch'], [0.1, 'big-room-lead']]) {
+  await page.evaluate(x => { Math.random = () => x }, chance)
+  const before = await count(page)
+  await page.click('#next')
+  await page.waitForFunction(() => !document.querySelector('#say-1').disabled)
+  await settle(page)
+  assert.equal(await count(page), before + 1)
+  const round = await page.evaluate(() => {
+    const { out, rate, first } = recording(), at = started.at(-1).at
+    return { sound: voice.sound.preset, before: Math.max(...out.subarray(Math.round((at - 0.015 - first) * rate), Math.round((at - 0.001 - first) * rate)).map(Math.abs)) }
+  })
+  assert.equal(round.sound, sound)
+  assert(round.before < 1e-4, `Sound 1 fades in from another sound (${round.before})`)
+  await page.click('#say-2')
+}
 await page.click('#end')
 assert(await page.locator('#test').isHidden())
 await page.waitForFunction(() => [...document.querySelectorAll('#wave rect')].some(r => r.getAttribute('height') > 20))
@@ -284,7 +298,7 @@ await page.waitForFunction(() => /did not load/.test(document.querySelector('#st
 await page.click('#blind')
 await page.waitForFunction(() => /needs both clips/.test(document.querySelector('#status').textContent))
 assert(await page.locator('#test').isHidden())
-await page.unroute('**/*.mp3*')
+await page.unrouteAll({ behavior: 'wait' })
 await page.click('#play')
 await settle(page)
 assert(await level(page) > 0.005, 'no recovery after a failed download')
@@ -296,7 +310,19 @@ await page.waitForTimeout(700)
 await page.click('#play')
 await settle(page)
 assert.equal(await page.evaluate(() => started.at(-1).offset - loopOf(started.at(-1).buffer, 'cream').start), 0, 'the new part did not start at its beginning')
-await page.unroute('**/*.mp3*')
+await page.unrouteAll({ behavior: 'wait' })
+// Changing the volume setting while a new part loads leaves the old sound at its own level
+await page.route('**/*.mp3*', async r => { await new Promise(x => setTimeout(x, 1500)); await r.continue() })
+await page.click('#matched')
+await page.waitForTimeout(500)
+const own = () => page.evaluate(() => gainNow() / master.gain.value / levelOf(voice.sound, voice.part))
+await page.selectOption('#part', 'hammer')
+await page.click('#matched')
+await page.click('#matched')
+await page.waitForTimeout(600)
+assert.equal(await page.evaluate(() => voice.part), 'cream')
+assert(Math.abs(await own() - 1) < 0.02, 'the old sound took the new sound\'s level')
+await page.unrouteAll({ behavior: 'wait' })
 // When two pedals are picked quickly, the last one wins
 let calls = 0
 await page.route('**/pedal.json', async r => { if (++calls === 1) await new Promise(x => setTimeout(x, 600)); await r.continue() })

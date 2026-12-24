@@ -16,7 +16,7 @@ const currentSide = () => blind ? (blind.now === 1 ? blind.first : other(blind.f
 const other = side => side === 'a' ? 'b' : 'a'
 const current = () => sounds()[currentSide()]
 const same = (x, y) => x.on === y.on && x.amp === y.amp && (!x.on || (x.preset === y.preset && x.build === y.build))
-const clipKey = s => `${state.part}-${s.amp}-${s.preset}-${s.build}`
+const clipKey = (s, part = state.part) => `${part}-${s.amp}-${s.preset}-${s.build}`
 const clipURL = s => (s.on ? `pedals/${slug}/${clipKey(s)}.mp3` : `off/${state.part}-${s.amp}.mp3`) + `?v=${pedal.version}`
 
 function describe(s, beside) {
@@ -51,15 +51,15 @@ function loopOf(buffer, part) {
 }
 
 // With matching off, clips keep their natural level. The loudest one sets full volume.
-function levelOf(s) {
+function levelOf(s, part) {
   if (state.matched || blind) return 1
   const { a, b } = sounds(), db = pedal.offset_db
   const top = Math.max(0, ...Object.keys(db)
-    .filter(k => k.startsWith(`${state.part}-${a.amp}-`) || k.startsWith(`${state.part}-${b.amp}-`)).map(k => db[k]))
-  return 10 ** (((s.on ? db[clipKey(s)] : 0) - top) / 20)
+    .filter(k => [a, b, s].some(x => k.startsWith(`${part}-${x.amp}-`))).map(k => db[k]))
+  return 10 ** (((s.on ? db[clipKey(s, part)] : 0) - top) / 20)
 }
 
-const relevel = () => { if (voice) voice.gain.gain.setTargetAtTime(levelOf(current()), ctx.currentTime, 0.02) }
+const relevel = () => { if (voice) voice.gain.gain.setTargetAtTime(levelOf(voice.sound, voice.part), ctx.currentTime, 0.02) }
 const position = (t = ctx && ctx.currentTime) => voice ? (Math.max(0, t - voice.at) + voice.offset) % voice.length : resumeAt
 
 function release(v, t = ctx.currentTime) {
@@ -80,10 +80,10 @@ function begin(buffer, s, from) {
   source.connect(gain).connect(out).connect(master)
   gain.gain.value = 0 // silent until the fade starts: rounding can let the source begin one sample early
   gain.gain.setValueAtTime(0, at)
-  gain.gain.linearRampToValueAtTime(levelOf(s), at + FADE)
+  gain.gain.linearRampToValueAtTime(levelOf(s, state.part), at + FADE)
   if (voice) release(voice, at)
   source.start(at, start + offset)
-  voice = { source, gain, out, at, offset, length, part: state.part, url: clipURL(s) }
+  voice = { source, gain, out, at, offset, length, sound: s, part: state.part, url: clipURL(s) }
 }
 
 // Make what is heard and drawn match the state.
@@ -288,6 +288,11 @@ function unpin() {
 async function newRound() {
   const old = blind || { right: 0, rounds: 0 }
   const wasPlaying = playing
+  // Fall silent first. Fading straight from a known sound into Sound 1 would give the answer away.
+  ticket++
+  resumeAt = position()
+  if (voice) release(voice)
+  voice = null
   const round = blind = { ...old, first: Math.random() < 0.5 ? 'a' : 'b', now: 1, done: false, ready: false }
   $('verdict').textContent = 'Loading both sounds...'
   render()

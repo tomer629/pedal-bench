@@ -1,7 +1,7 @@
 # Pedal test bench (public site)
 
 ## Commands
-- Test: `npm ci` then `npm test` (drives the page in headless Edge; CI runs Chrome and Safari's engine). `SHOTS=1` also saves screenshots to `shots/`.
+- Test: `npm ci` then `npm test` (drives the page in headless Edge; CI runs Chrome; no Apple testing). `SHOTS=1` also saves screenshots to `shots/`.
 - Run locally: `python -m http.server 8080` and open `http://localhost:8080`.
 
 ## What this is
